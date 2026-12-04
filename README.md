@@ -21,7 +21,7 @@ Everything runs locally. No network requests are made by the application.
   free disk space falls below 500 MB.
 - System tray control, pause/resume, manual capture, and a session countdown.
 - Screen-lock detection and optional self-window exclusion.
-- Import/export of results as CSV or JSON.
+- Export filtered results as CSV or JSON.
 
 ## Requirements
 
