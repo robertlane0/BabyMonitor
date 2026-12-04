@@ -22,6 +22,7 @@ CONFIG_FILENAME = "config.json"
 
 MIN_INTERVAL_SECONDS = 2
 MAX_INTERVAL_SECONDS = 86_400
+MAX_NO_TEXT_MINUTES = 525_600
 
 CAPTURE_MODES = ("FULLSCREEN", "CURRENT_SCREEN", "ACTIVE_WINDOW", "REGION")
 SAVE_POLICIES = ("ALL", "ONLY_WITH_TEXT")
@@ -85,6 +86,7 @@ def default_config() -> dict[str, Any]:
         "capture": {
             "interval_seconds": 30,
             "mode": "FULLSCREEN",
+            "halt_after_no_text_minutes": 0,
             "region": {
                 "x": 0,
                 "y": 0,
@@ -174,6 +176,9 @@ def validate_config(raw: Any) -> dict[str, Any]:
     capture = cfg["capture"]
     capture["interval_seconds"] = _clamp(
         capture["interval_seconds"], MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS
+    )
+    capture["halt_after_no_text_minutes"] = _clamp(
+        capture["halt_after_no_text_minutes"], 0, MAX_NO_TEXT_MINUTES
     )
     if capture["mode"] not in CAPTURE_MODES:
         capture["mode"] = "FULLSCREEN"

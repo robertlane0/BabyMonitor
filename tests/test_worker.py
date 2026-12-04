@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import threading
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -233,3 +234,167 @@ def test_worker_rejects_region_mode_without_bbox(tmp_path):
     assert row["capture_mode"] == "REGION"
     assert row["ocr_status"] == "CAPTURE_ERROR"
     assert "screen region" in (row["error_message"] or "").lower()
+
+
+def test_worker_auto_stops_after_no_text_timeout_and_resume_resets(tmp_path):
+    config = default_config()
+    config["capture"]["interval_seconds"] = 2
+    config["capture"]["skip_duplicate_frames"] = False
+    config["capture"]["halt_after_no_text_minutes"] = 1
+
+    db = DatabaseManager(tmp_path / "captures.db")
+    db.initialize()
+    fake_clock = [1000.0]
+    results: list = []
+    auto_messages: list[str] = []
+    result_event = threading.Event()
+    auto_event = threading.Event()
+    capture_number = [0]
+
+    def fake_capture(mode):
+        capture_number[0] += 1
+        path = tmp_path / f"no_text_{capture_number[0]}.png"
+        color = (capture_number[0] * 20 % 255, 40, 60)
+        Image.new("RGB", (60, 30), color).save(path)
+        return CaptureResult(True, path, 1)
+
+    def fake_ocr(image, **kwargs):
+        return OcrResult("NO_TEXT", False, None, 0, 0, None)
+
+    controller = CaptureController(
+        lambda: copy.deepcopy(config),
+        db,
+        on_result=lambda outcome: (results.append(outcome), result_event.set()),
+        on_auto_stop=lambda message: (auto_messages.append(message), auto_event.set()),
+        own_window_active=lambda: False,
+        screen_lock_checker=lambda: False,
+        capture_func=fake_capture,
+        ocr_func=fake_ocr,
+        clock_func=lambda: fake_clock[0],
+    )
+    controller.start()
+    try:
+        assert result_event.wait(5)
+        assert controller.is_paused is False
+        assert auto_messages == []
+
+        fake_clock[0] += 61
+        result_event.clear()
+        controller.trigger_now()
+        assert auto_event.wait(5)
+        assert len(results) >= 2
+        assert controller.is_paused is True
+        assert controller.snapshot()["auto_stopped"] is True
+        assert "No OCR text detected for 1 minute" in auto_messages[0]
+
+        deadline = time.monotonic() + 3
+        while controller.state != "PAUSED" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert controller.state == "PAUSED"
+
+        # Resuming starts a fresh no-text window rather than instantly halting.
+        fake_clock[0] = 5000.0
+        result_event.clear()
+        controller.resume()
+        assert result_event.wait(5)
+        time.sleep(0.1)
+        assert controller.is_paused is False
+        assert controller.snapshot()["auto_stopped"] is False
+        assert len(auto_messages) == 1
+    finally:
+        controller.stop()
+
+
+def test_worker_auto_stop_disabled_by_default(tmp_path):
+    config = default_config()
+    config["capture"]["interval_seconds"] = 2
+    config["capture"]["skip_duplicate_frames"] = False
+    assert config["capture"]["halt_after_no_text_minutes"] == 0
+
+    db = DatabaseManager(tmp_path / "captures.db")
+    db.initialize()
+    fake_clock = [2000.0]
+    result_event = threading.Event()
+    auto_messages: list[str] = []
+    capture_number = [0]
+
+    def fake_capture(mode):
+        capture_number[0] += 1
+        path = tmp_path / f"default_no_text_{capture_number[0]}.png"
+        Image.new("RGB", (60, 30), (capture_number[0] * 30, 0, 0)).save(path)
+        return CaptureResult(True, path, 1)
+
+    controller = CaptureController(
+        lambda: copy.deepcopy(config),
+        db,
+        on_result=lambda outcome: result_event.set(),
+        on_auto_stop=auto_messages.append,
+        own_window_active=lambda: False,
+        screen_lock_checker=lambda: False,
+        capture_func=fake_capture,
+        ocr_func=lambda *args, **kwargs: OcrResult("NO_TEXT", False, None, 0, 0, None),
+        clock_func=lambda: fake_clock[0],
+    )
+    controller.start()
+    try:
+        assert result_event.wait(5)
+        fake_clock[0] += 10_000
+        result_event.clear()
+        controller.trigger_now()
+        assert result_event.wait(5)
+        time.sleep(0.1)
+        assert auto_messages == []
+        assert controller.is_paused is False
+    finally:
+        controller.stop()
+
+
+def test_worker_duplicate_text_frames_reset_auto_stop_timer(tmp_path):
+    config = default_config()
+    config["capture"]["interval_seconds"] = 2
+    config["capture"]["skip_duplicate_frames"] = True
+    config["capture"]["halt_after_no_text_minutes"] = 1
+
+    db = DatabaseManager(tmp_path / "captures.db")
+    db.initialize()
+    fake_clock = [3000.0]
+    result_event = threading.Event()
+    skip_event = threading.Event()
+    auto_messages: list[str] = []
+    ocr_calls = [0]
+
+    def fake_capture(mode):
+        path = tmp_path / "same_text_frame.png"
+        Image.new("RGB", (60, 30), "white").save(path)
+        return CaptureResult(True, path, 1)
+
+    def fake_ocr(image, **kwargs):
+        ocr_calls[0] += 1
+        return OcrResult("TEXT_FOUND", True, "static text", 11, 2, 90.0)
+
+    controller = CaptureController(
+        lambda: copy.deepcopy(config),
+        db,
+        on_result=lambda outcome: result_event.set(),
+        on_skip=lambda reason: skip_event.set(),
+        on_auto_stop=auto_messages.append,
+        own_window_active=lambda: False,
+        screen_lock_checker=lambda: False,
+        capture_func=fake_capture,
+        ocr_func=fake_ocr,
+        clock_func=lambda: fake_clock[0],
+    )
+    controller.start()
+    try:
+        assert result_event.wait(5)
+        fake_clock[0] += 120
+        skip_event.clear()
+        controller.trigger_now()
+        assert skip_event.wait(5)
+        time.sleep(0.1)
+        assert ocr_calls[0] == 1
+        assert auto_messages == []
+        assert controller.is_paused is False
+        assert controller.snapshot()["auto_stopped"] is False
+    finally:
+        controller.stop()

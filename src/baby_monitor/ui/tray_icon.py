@@ -103,6 +103,14 @@ class TrayIcon(wx.adv.TaskBarIcon):
         except Exception:
             log.exception("Could not update system tray icon")
 
+    def show_notification(self, title: str, message: str) -> None:
+        if self._destroyed:
+            return
+        try:
+            self.ShowBalloon(title, message, 8000, wx.ICON_INFORMATION)
+        except Exception:
+            log.debug("Could not show tray notification", exc_info=True)
+
     def remove(self) -> None:
         if self._destroyed:
             return

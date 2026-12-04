@@ -16,6 +16,7 @@ def test_defaults_are_created_on_first_use(tmp_path):
     assert path.exists()
     data = json.loads(path.read_text())
     assert data["capture"]["interval_seconds"] == 30
+    assert data["capture"]["halt_after_no_text_minutes"] == 0
     assert data["capture"]["region"] == {"x": 0, "y": 0, "width": 0, "height": 0}
     assert data["storage"]["save_screenshots"] is False
     assert data["ui"]["minimize_to_tray"] is True
@@ -38,6 +39,7 @@ def test_unknown_keys_are_removed_and_values_clamped(tmp_path):
                 "capture": {
                     "interval_seconds": 0,
                     "mode": "BOGUS",
+                    "halt_after_no_text_minutes": -5,
                     "region": {"x": -10, "y": 20, "width": 300, "height": -5},
                     "ignore_own_window": "false",
                     "unknown": True,
@@ -59,6 +61,7 @@ def test_unknown_keys_are_removed_and_values_clamped(tmp_path):
     manager = ConfigManager(path)
     assert manager.get("capture.interval_seconds") == 2
     assert manager.get("capture.mode") == "FULLSCREEN"
+    assert manager.get("capture.halt_after_no_text_minutes") == 0
     assert manager.get("capture.region") == {"x": 0, "y": 20, "width": 300, "height": 0}
     assert manager.get("capture.ignore_own_window") is False
     assert "unknown" not in manager.get("capture")
@@ -95,11 +98,13 @@ def test_region_mode_and_bbox_round_trip(tmp_path):
         "capture",
         {
             "mode": "REGION",
+            "halt_after_no_text_minutes": 45,
             "region": {"x": 120, "y": 80, "width": 640, "height": 480},
         },
     )
     reloaded = ConfigManager(tmp_path / "config.json")
     assert reloaded.get("capture.mode") == "REGION"
+    assert reloaded.get("capture.halt_after_no_text_minutes") == 45
     assert reloaded.get("capture.region") == {
         "x": 120,
         "y": 80,
@@ -112,3 +117,13 @@ def test_validate_default_round_trip():
     data = default_config()
     assert validate_config(data) == data
     assert Path(validate_config(data)["storage"]["database_path"]).is_absolute()
+
+
+def test_no_text_timeout_is_clamped_to_supported_range(tmp_path):
+    from baby_monitor.config import MAX_NO_TEXT_MINUTES
+
+    manager = ConfigManager(tmp_path / "config.json")
+    manager.set("capture.halt_after_no_text_minutes", MAX_NO_TEXT_MINUTES + 1)
+    assert manager.get("capture.halt_after_no_text_minutes") == MAX_NO_TEXT_MINUTES
+    manager.set("capture.halt_after_no_text_minutes", -1)
+    assert manager.get("capture.halt_after_no_text_minutes") == 0

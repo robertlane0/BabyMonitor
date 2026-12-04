@@ -113,6 +113,7 @@ class MainFrame(wx.Frame):
             on_skip=lambda reason: self._call_ui(self._handle_skip, reason),
             on_warning=lambda message: self._call_ui(self._handle_warning, message),
             on_error=lambda message: self._call_ui(self._handle_worker_error, message),
+            on_auto_stop=lambda message: self._call_ui(self._handle_auto_stop, message),
             own_window_active=self._own_window_active.is_set,
         )
         self._tray: TrayIcon | None = self._create_tray()
@@ -652,6 +653,14 @@ class MainFrame(wx.Frame):
         self._set_status_note(message, 20)
         self._update_status_fields()
 
+    def _handle_auto_stop(self, message: str) -> None:
+        if self._shutting_down or not self._controller.is_paused:
+            return
+        self._set_status_note(message, 900)
+        if self._tray is not None:
+            self._tray.show_notification(APP_NAME, message)
+        self._update_status_fields()
+
     def _handle_worker_error(self, message: str) -> None:
         if self._shutting_down:
             return
@@ -677,6 +686,8 @@ class MainFrame(wx.Frame):
         state = str(snapshot["state"])
         if self._missing_dependencies:
             engine = "Dependencies missing"
+        elif snapshot.get("auto_stopped") and state == STATE_PAUSED:
+            engine = "Auto-stopped — no OCR text"
         else:
             engine = STATE_LABELS.get(state, state.title())
         if self._status_note and time.monotonic() < self._status_note_until:

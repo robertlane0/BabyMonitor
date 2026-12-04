@@ -69,10 +69,12 @@ class CaptureController:
         on_skip: Callable[[str], None] | None = None,
         on_warning: Callable[[str], None] | None = None,
         on_error: Callable[[str], None] | None = None,
+        on_auto_stop: Callable[[str], None] | None = None,
         own_window_active: Callable[[], bool] | None = None,
         capture_func: Callable[..., CaptureResult] = capture_screenshot,
         ocr_func: Callable[..., OcrResult] = extract_text,
         screen_lock_checker: Callable[[], bool] = is_screen_locked,
+        clock_func: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config_getter = config_getter
         self._database = database
@@ -81,10 +83,12 @@ class CaptureController:
         self._on_skip = on_skip
         self._on_warning = on_warning
         self._on_error = on_error
+        self._on_auto_stop = on_auto_stop
         self._own_window_active = own_window_active or (lambda: False)
         self._capture_func = capture_func
         self._ocr_func = ocr_func
         self._screen_lock_checker = screen_lock_checker
+        self._clock = clock_func
 
         self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
@@ -96,6 +100,9 @@ class CaptureController:
         self._next_capture_epoch: float | None = None
         self._next_capture_monotonic: float | None = None
         self._last_hash: str | None = None
+        self._last_hash_had_text: bool | None = None
+        self._last_text_monotonic: float | None = None
+        self._auto_stopped = False
 
     # ------------------------------------------------------------------ state
     @property
@@ -131,6 +138,7 @@ class CaptureController:
             return {
                 "state": self._state,
                 "paused": self._paused,
+                "auto_stopped": self._auto_stopped,
                 "next_capture_epoch": self._next_capture_epoch,
                 "seconds_until_next": seconds,
             }
@@ -164,6 +172,8 @@ class CaptureController:
             if self.is_alive():
                 if self._paused:
                     self._paused = False
+                    self._last_text_monotonic = self._clock()
+                    self._auto_stopped = False
                 self._wake_event.set()
                 return
             self._stop_event.clear()
@@ -172,10 +182,14 @@ class CaptureController:
             self._manual_pending = False
             self._next_capture_monotonic = time.monotonic()
             self._next_capture_epoch = time.time()
+            self._last_text_monotonic = self._clock()
+            self._auto_stopped = False
         try:
-            self._last_hash = self._database.latest_image_hash()
+            self._last_hash, self._last_hash_had_text = self._database.latest_image_state()
         except Exception:
-            log.debug("Could not read the previous image hash", exc_info=True)
+            log.debug("Could not read the previous image state", exc_info=True)
+            self._last_hash = None
+            self._last_hash_had_text = None
         self._set_state(STATE_RUNNING)
         with self._lock:
             self._thread = threading.Thread(
@@ -199,6 +213,8 @@ class CaptureController:
             self._paused = False
             self._next_capture_monotonic = time.monotonic()
             self._next_capture_epoch = time.time()
+            self._last_text_monotonic = self._clock()
+            self._auto_stopped = False
         self._set_state(STATE_RUNNING)
         self._wake_event.set()
 
@@ -301,6 +317,39 @@ class CaptureController:
                 self._next_capture_epoch = None
             self._set_state(STATE_STOPPED)
 
+    # ------------------------------------------------------------- auto-stop
+    def _mark_text_seen(self) -> None:
+        with self._lock:
+            self._last_text_monotonic = self._clock()
+            self._auto_stopped = False
+
+    def _maybe_auto_stop(self, capture_config: dict[str, Any]) -> None:
+        try:
+            minutes = int(capture_config.get("halt_after_no_text_minutes", 0))
+        except (TypeError, ValueError):
+            minutes = 0
+        if minutes <= 0:
+            return
+        now = self._clock()
+        with self._lock:
+            if self._last_text_monotonic is None:
+                self._last_text_monotonic = now
+                return
+            if self._auto_stopped:
+                return
+            if now - self._last_text_monotonic < minutes * 60:
+                return
+            self._auto_stopped = True
+            self._paused = True
+            self._next_capture_monotonic = None
+            self._next_capture_epoch = None
+        unit = "minute" if minutes == 1 else "minutes"
+        self._notify(
+            self._on_auto_stop,
+            f"No OCR text detected for {minutes} {unit}. "
+            "Capture halted; press Start to resume.",
+        )
+
     # ------------------------------------------------------------- one capture
     def _skip(self, reason: str) -> None:
         log.debug("Skipping capture: %s", reason)
@@ -402,9 +451,15 @@ class CaptureController:
             image_hash = perceptual_hash(image)
             skip_duplicates = bool(capture_config.get("skip_duplicate_frames", True))
             if skip_duplicates and image_hash == self._last_hash:
+                previous_had_text = self._last_hash_had_text
+                if previous_had_text:
+                    self._mark_text_seen()
                 self._skip("Unchanged screen skipped")
+                if previous_had_text is False:
+                    self._maybe_auto_stop(capture_config)
                 return
             self._last_hash = image_hash
+            self._last_hash_had_text = None
 
             try:
                 ocr_result = self._ocr_func(
@@ -426,6 +481,12 @@ class CaptureController:
                     avg_confidence=None,
                     error_message=str(exc),
                 )
+
+            if ocr_result.status == "TEXT_FOUND":
+                self._last_hash_had_text = True
+                self._mark_text_seen()
+            elif ocr_result.status == "NO_TEXT":
+                self._last_hash_had_text = False
 
             processing_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
 
@@ -487,6 +548,8 @@ class CaptureController:
                 row["has_text"] = int(normalized.has_text)
                 row["image_saved"] = int(normalized.image_saved)
             self._notify(self._on_result, CaptureOutcome(row, warning=warning))
+            if ocr_result.status == "NO_TEXT":
+                self._maybe_auto_stop(capture_config)
         finally:
             try:
                 temporary_path.unlink(missing_ok=True)

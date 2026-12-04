@@ -20,6 +20,7 @@ Everything runs locally. No network requests are made by the application.
 - Optional screenshot retention as PNG or WebP, with automatic discard when
   free disk space falls below 500 MB.
 - System tray control, pause/resume, manual capture, and a session countdown.
+- Optional auto-stop after a configurable period without detected OCR text.
 - Screen-lock detection and optional self-window exclusion.
 - Export filtered results as CSV or JSON.
 
@@ -93,6 +94,17 @@ Menu shortcuts:
 When **Close to system tray** is enabled, closing the window hides it instead of
 quitting; use **File → Quit** or the tray menu to exit.
 
+### Automatic no-text halt
+
+In **Preferences → Capture**, set **Stop capture after no OCR text for** to a
+number of minutes. If no text has been detected for that long, the scheduler
+pauses itself and a status/tray notification explains why. Press **Start** to
+resume with a fresh timer. The timer also resets whenever text is detected,
+when capture starts, and when capture resumes.
+
+The default value is `0`, which keeps capturing until manually stopped. The
+setting is stored as `capture.halt_after_no_text_minutes`.
+
 ## Data locations
 
 Following the XDG Base Directory specification:
@@ -119,6 +131,8 @@ rebuilt automatically at startup if it becomes inconsistent.
   capture tick is skipped without writing a false `NO_TEXT` record.
 - Low disk space in the archive partition causes an automatic return to
   discard mode for the affected capture, with a status-bar warning.
+- The optional no-text auto-stop is disabled by default; when enabled it pauses
+  the scheduler after the configured number of minutes without detected text.
 
 On Wayland, Spectacle uses the desktop portal. If your compositor prompts for
 screen-capture permission the first time, approve it for unattended capture to

@@ -316,3 +316,34 @@ def test_initialize_migrates_legacy_capture_mode_constraint(tmp_path):
         ).fetchone()[0]
         assert "'REGION'" in schema
         assert connection.execute("SELECT COUNT(*) FROM captures_fts").fetchone()[0] == 2
+
+
+def test_latest_image_state_tracks_text_classification(db):
+    db.insert_capture(
+        make_record(
+            captured_at="2026-01-01T10:00:00Z",
+            status="NO_TEXT",
+            text=None,
+            image_hash="aaaa",
+        )
+    )
+    assert db.latest_image_state() == ("aaaa", False)
+
+    db.insert_capture(
+        make_record(
+            captured_at="2026-01-02T10:00:00Z",
+            text="text",
+            image_hash="bbbb",
+        )
+    )
+    assert db.latest_image_state() == ("bbbb", True)
+
+    db.insert_capture(
+        make_record(
+            captured_at="2026-01-03T10:00:00Z",
+            status="OCR_ERROR",
+            text=None,
+            image_hash="cccc",
+        )
+    )
+    assert db.latest_image_state() == ("cccc", None)

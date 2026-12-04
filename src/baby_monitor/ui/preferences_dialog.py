@@ -7,7 +7,7 @@ from typing import Any
 
 import wx
 
-from ..config import ConfigManager, default_config
+from ..config import MAX_NO_TEXT_MINUTES, ConfigManager, default_config
 
 PSM_LABELS = [
     "0 — Orientation and script detection only",
@@ -88,13 +88,41 @@ class PreferencesDialog(wx.Dialog):
             self.own_window_check,
         ):
             box.Add(control, 0, wx.ALL, 8)
+
+        timeout_row = wx.BoxSizer(wx.HORIZONTAL)
+        timeout_row.Add(
+            wx.StaticText(panel, label="Stop capture after no OCR text for"),
+            0,
+            wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            6,
+        )
+        self.no_text_timeout_spin = wx.SpinCtrl(
+            panel,
+            min=0,
+            max=MAX_NO_TEXT_MINUTES,
+            initial=0,
+            size=(100, -1),
+        )
+        self.no_text_timeout_spin.SetToolTip(
+            "0 keeps capturing until manually stopped. Any detected text, or "
+            "starting/resuming capture, resets the idle timer."
+        )
+        timeout_row.Add(self.no_text_timeout_spin, 0, wx.ALIGN_CENTER_VERTICAL)
+        timeout_row.Add(
+            wx.StaticText(panel, label="minutes (0 = never)"),
+            0,
+            wx.ALIGN_CENTER_VERTICAL | wx.LEFT,
+            6,
+        )
+        box.Add(timeout_row, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
         sizer.Add(box, 0, wx.EXPAND | wx.ALL, 8)
         help_text = wx.StaticText(
             panel,
             label=(
                 "Skipping unchanged screens avoids duplicate OCR work. "
                 "Pausing while BabyMonitor has focus prevents the history from "
-                "capturing itself."
+                "capturing itself. The no-text auto-stop timer resets whenever "
+                "text is detected, or when capture starts or resumes."
             ),
         )
         help_text.Wrap(520)
@@ -232,6 +260,9 @@ class PreferencesDialog(wx.Dialog):
         self.lock_check.SetValue(bool(capture.get("pause_when_screen_locked", True)))
         self.duplicate_check.SetValue(bool(capture.get("skip_duplicate_frames", True)))
         self.own_window_check.SetValue(bool(capture.get("ignore_own_window", True)))
+        self.no_text_timeout_spin.SetValue(
+            int(capture.get("halt_after_no_text_minutes", 0))
+        )
 
         self.language_ctrl.SetValue(str(ocr.get("language", "eng")))
         self.confidence_spin.SetValue(int(ocr.get("min_confidence", 40)))
@@ -264,6 +295,7 @@ class PreferencesDialog(wx.Dialog):
                 "pause_when_screen_locked": bool(self.lock_check.GetValue()),
                 "skip_duplicate_frames": bool(self.duplicate_check.GetValue()),
                 "ignore_own_window": bool(self.own_window_check.GetValue()),
+                "halt_after_no_text_minutes": int(self.no_text_timeout_spin.GetValue()),
             }
         )
         result.setdefault("ocr", {}).update(

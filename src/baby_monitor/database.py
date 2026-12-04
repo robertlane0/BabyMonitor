@@ -315,13 +315,28 @@ class DatabaseManager:
             return []
         return [dict(row) for row in rows]
 
-    def latest_image_hash(self) -> str | None:
+    def latest_image_state(self) -> tuple[str | None, bool | None]:
+        """Return the most recent frame hash and whether it contained text.
+
+        The boolean is ``None`` for OCR/capture errors because such a frame
+        cannot safely be classified as text or no-text.
+        """
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT image_hash FROM captures "
+                "SELECT image_hash, has_text, ocr_status FROM captures "
                 "WHERE image_hash IS NOT NULL ORDER BY id DESC LIMIT 1"
             ).fetchone()
-        return str(row[0]) if row is not None else None
+        if row is None:
+            return (None, None)
+        had_text = (
+            bool(row["has_text"])
+            if row["ocr_status"] in ("TEXT_FOUND", "NO_TEXT")
+            else None
+        )
+        return (str(row["image_hash"]), had_text)
+
+    def latest_image_hash(self) -> str | None:
+        return self.latest_image_state()[0]
 
     def counts(self) -> dict[str, int]:
         """Return aggregate counters used by the status bar."""
