@@ -1,0 +1,57 @@
+[project]
+name = "baby-monitor"
+version = "0.1.0"
+description = "KDE screenshot OCR logger and searchable history browser"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [
+    { name = "BabyMonitor contributors" },
+]
+keywords = ["ocr", "screenshot", "kde", "spectacle", "tesseract", "wxpython"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: X11 Applications :: GTK",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Utilities",
+]
+dependencies = [
+    # wxPython has no Linux wheels on PyPI; Linux users install the distro
+    # package (see README), while macOS/Windows users get it from PyPI.
+    "wxPython>=4.2; sys_platform != 'linux'",
+    "Pillow>=10.0",
+    "pytesseract>=0.3.10",
+    "dbus-python>=1.3.2; sys_platform == 'linux'",
+]
+
+[project.scripts]
+baby-monitor = "baby_monitor.main:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/baby_monitor"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = [
+    "ignore::DeprecationWarning:dbus",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
