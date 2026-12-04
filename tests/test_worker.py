@@ -141,3 +141,95 @@ def test_worker_archives_saved_screenshot_and_persists_path(tmp_path):
     archived = tmp_path / "archive" / row["image_path"]
     assert archived.is_file()
     assert source_paths and not source_paths[0].exists()
+
+
+def test_worker_crops_region_before_ocr_and_retention(tmp_path):
+    config = default_config()
+    config["capture"]["interval_seconds"] = 2
+    config["capture"]["skip_duplicate_frames"] = False
+    config["capture"]["mode"] = "REGION"
+    config["capture"]["region"] = {"x": 10, "y": 5, "width": 30, "height": 20}
+    config["storage"]["save_screenshots"] = True
+    config["storage"]["save_policy"] = "ALL"
+    config["storage"]["archive_directory"] = str(tmp_path / "archive")
+    config["storage"]["image_format"] = "png"
+
+    db = DatabaseManager(tmp_path / "captures.db")
+    db.initialize()
+    event = threading.Event()
+    seen_modes: list[str] = []
+    seen_sizes: list[tuple[int, int]] = []
+    source_paths: list[Path] = []
+
+    def fake_capture(mode):
+        seen_modes.append(mode)
+        path = tmp_path / f"fullscreen_{len(source_paths)}.png"
+        image = Image.new("RGB", (100, 50), "white")
+        image.paste((255, 0, 0), (10, 5, 40, 25))
+        image.save(path)
+        source_paths.append(path)
+        return CaptureResult(True, path, 3)
+
+    def fake_ocr(image, **kwargs):
+        seen_sizes.append(image.size)
+        return OcrResult("TEXT_FOUND", True, "region text", 11, 2, 91.0)
+
+    controller = CaptureController(
+        lambda: copy.deepcopy(config),
+        db,
+        on_result=lambda outcome: event.set(),
+        own_window_active=lambda: False,
+        screen_lock_checker=lambda: False,
+        capture_func=fake_capture,
+        ocr_func=fake_ocr,
+    )
+    controller.start()
+    try:
+        assert event.wait(5)
+    finally:
+        controller.stop()
+
+    assert seen_modes == ["FULLSCREEN"]
+    assert seen_sizes == [(30, 20)]
+    row = db.query_captures()[0]
+    assert row["capture_mode"] == "REGION"
+    assert row["ocr_text"] == "region text"
+    assert row["image_saved"] == 1
+    archived = tmp_path / "archive" / row["image_path"]
+    with Image.open(archived) as saved:
+        assert saved.size == (30, 20)
+    assert source_paths and not source_paths[0].exists()
+
+
+def test_worker_rejects_region_mode_without_bbox(tmp_path):
+    config = default_config()
+    config["capture"]["interval_seconds"] = 2
+    config["capture"]["skip_duplicate_frames"] = False
+    config["capture"]["mode"] = "REGION"
+    config["capture"]["region"] = {"x": 0, "y": 0, "width": 0, "height": 0}
+
+    db = DatabaseManager(tmp_path / "captures.db")
+    db.initialize()
+    event = threading.Event()
+    capture_calls: list[str] = []
+
+    controller = CaptureController(
+        lambda: copy.deepcopy(config),
+        db,
+        on_result=lambda outcome: event.set(),
+        own_window_active=lambda: False,
+        screen_lock_checker=lambda: False,
+        capture_func=lambda mode: capture_calls.append(mode),
+        ocr_func=lambda *args, **kwargs: None,
+    )
+    controller.start()
+    try:
+        assert event.wait(5)
+    finally:
+        controller.stop()
+
+    assert capture_calls == []
+    row = db.query_captures()[0]
+    assert row["capture_mode"] == "REGION"
+    assert row["ocr_status"] == "CAPTURE_ERROR"
+    assert "screen region" in (row["error_message"] or "").lower()

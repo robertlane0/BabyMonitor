@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .region import CaptureRegion
 
 log = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ CONFIG_FILENAME = "config.json"
 MIN_INTERVAL_SECONDS = 2
 MAX_INTERVAL_SECONDS = 86_400
 
-CAPTURE_MODES = ("FULLSCREEN", "CURRENT_SCREEN", "ACTIVE_WINDOW")
+CAPTURE_MODES = ("FULLSCREEN", "CURRENT_SCREEN", "ACTIVE_WINDOW", "REGION")
 SAVE_POLICIES = ("ALL", "ONLY_WITH_TEXT")
 IMAGE_FORMATS = ("png", "webp")
 OCR_PSM_MODES = tuple(range(0, 14))
@@ -31,6 +32,7 @@ CAPTURE_MODE_LABELS = {
     "FULLSCREEN": "Full Desktop",
     "CURRENT_SCREEN": "Current Monitor",
     "ACTIVE_WINDOW": "Active Window",
+    "REGION": "Selected Region",
 }
 SAVE_POLICY_LABELS = {
     "ALL": "All screenshots",
@@ -83,6 +85,12 @@ def default_config() -> dict[str, Any]:
         "capture": {
             "interval_seconds": 30,
             "mode": "FULLSCREEN",
+            "region": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+            },
             "autostart_on_launch": False,
             "pause_when_screen_locked": True,
             "skip_duplicate_frames": True,
@@ -169,6 +177,7 @@ def validate_config(raw: Any) -> dict[str, Any]:
     )
     if capture["mode"] not in CAPTURE_MODES:
         capture["mode"] = "FULLSCREEN"
+    capture["region"] = CaptureRegion.from_mapping(capture.get("region")).to_dict()
 
     ocr = cfg["ocr"]
     ocr["language"] = (ocr.get("language") or "eng").strip() or "eng"

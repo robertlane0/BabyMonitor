@@ -18,13 +18,13 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 OCR_STATUSES = ("TEXT_FOUND", "NO_TEXT", "CAPTURE_ERROR", "OCR_ERROR")
-CAPTURE_MODES = ("FULLSCREEN", "CURRENT_SCREEN", "ACTIVE_WINDOW")
+CAPTURE_MODES = ("FULLSCREEN", "CURRENT_SCREEN", "ACTIVE_WINDOW", "REGION")
 
-SCHEMA = """
+CAPTURES_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS captures (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     captured_at     TEXT    NOT NULL,
-    capture_mode    TEXT    NOT NULL CHECK (capture_mode IN ('FULLSCREEN', 'CURRENT_SCREEN', 'ACTIVE_WINDOW')),
+    capture_mode    TEXT    NOT NULL CHECK (capture_mode IN ('FULLSCREEN', 'CURRENT_SCREEN', 'ACTIVE_WINDOW', 'REGION')),
     has_text        INTEGER NOT NULL CHECK (has_text IN (0, 1)),
     ocr_status      TEXT    NOT NULL CHECK (ocr_status IN ('TEXT_FOUND', 'NO_TEXT', 'CAPTURE_ERROR', 'OCR_ERROR')),
     ocr_text        TEXT,
@@ -36,31 +36,51 @@ CREATE TABLE IF NOT EXISTS captures (
     image_path      TEXT,
     image_hash      TEXT,
     error_message   TEXT
-);
+)
+"""
 
-CREATE INDEX IF NOT EXISTS idx_captures_captured_at ON captures(captured_at DESC);
-CREATE INDEX IF NOT EXISTS idx_captures_has_text    ON captures(has_text);
+_INDEX_STATEMENTS = (
+    "CREATE INDEX IF NOT EXISTS idx_captures_captured_at ON captures(captured_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_captures_has_text    ON captures(has_text)",
+)
 
+_FTS_TABLE_SQL = """
 CREATE VIRTUAL TABLE IF NOT EXISTS captures_fts USING fts5(
     ocr_text,
     content='captures',
     content_rowid='id',
     tokenize='porter unicode61'
-);
+)
+"""
 
+_TRIGGER_STATEMENTS = (
+    """
 CREATE TRIGGER IF NOT EXISTS captures_ai AFTER INSERT ON captures BEGIN
     INSERT INTO captures_fts(rowid, ocr_text) VALUES (new.id, COALESCE(new.ocr_text, ''));
-END;
-
+END
+""",
+    """
 CREATE TRIGGER IF NOT EXISTS captures_ad AFTER DELETE ON captures BEGIN
     INSERT INTO captures_fts(captures_fts, rowid, ocr_text) VALUES ('delete', old.id, COALESCE(old.ocr_text, ''));
-END;
-
+END
+""",
+    """
 CREATE TRIGGER IF NOT EXISTS captures_au AFTER UPDATE ON captures BEGIN
     INSERT INTO captures_fts(captures_fts, rowid, ocr_text) VALUES ('delete', old.id, COALESCE(old.ocr_text, ''));
     INSERT INTO captures_fts(rowid, ocr_text) VALUES (new.id, COALESCE(new.ocr_text, ''));
-END;
-"""
+END
+""",
+)
+
+SCHEMA = ";\n".join(
+    (CAPTURES_TABLE_SQL, *_INDEX_STATEMENTS, _FTS_TABLE_SQL, *_TRIGGER_STATEMENTS)
+) + ";"
+
+_DATA_COLUMNS = (
+    "id, captured_at, capture_mode, has_text, ocr_status, ocr_text, "
+    "char_count, word_count, avg_confidence, processing_ms, image_saved, "
+    "image_path, image_hash, error_message"
+)
 
 _INSERT_SQL = """
 INSERT INTO captures (
@@ -70,11 +90,7 @@ INSERT INTO captures (
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
-_COLUMNS = (
-    "id, captured_at, capture_mode, has_text, ocr_status, ocr_text, "
-    "char_count, word_count, avg_confidence, processing_ms, image_saved, "
-    "image_path, image_hash, error_message"
-)
+_COLUMNS = _DATA_COLUMNS
 
 
 @dataclass(frozen=True)
@@ -146,8 +162,9 @@ class DatabaseManager:
             connection.close()
 
     def initialize(self) -> None:
-        """Create the schema and repair a missing/stale FTS index."""
+        """Create the schema, migrate old constraints, and repair the FTS index."""
         with self._connect() as connection:
+            self._migrate_capture_modes(connection)
             had_fts = (
                 connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='captures_fts'"
@@ -166,6 +183,43 @@ class DatabaseManager:
             if rebuild:
                 with connection:
                     self._rebuild_fts(connection)
+
+    @staticmethod
+    def _migrate_capture_modes(connection: sqlite3.Connection) -> None:
+        """Add REGION to the capture_mode CHECK constraint of older databases.
+
+        SQLite cannot alter a CHECK constraint, so the table is rebuilt while
+        preserving IDs, rows, the FTS index, and AUTOINCREMENT state.
+        """
+        row = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='captures'"
+        ).fetchone()
+        if row is None or "'REGION'" in (row[0] or ""):
+            return
+
+        log.info("Migrating capture history to support REGION capture mode")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            for trigger in ("captures_ai", "captures_ad", "captures_au"):
+                connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+            connection.execute("DROP TABLE IF EXISTS captures_fts")
+            connection.execute("ALTER TABLE captures RENAME TO captures_region_legacy")
+            connection.execute(CAPTURES_TABLE_SQL)
+            connection.execute(
+                f"INSERT INTO captures ({_DATA_COLUMNS}) "
+                f"SELECT {_DATA_COLUMNS} FROM captures_region_legacy"
+            )
+            connection.execute("DROP TABLE captures_region_legacy")
+            for statement in _INDEX_STATEMENTS:
+                connection.execute(statement)
+            connection.execute(_FTS_TABLE_SQL)
+            for statement in _TRIGGER_STATEMENTS:
+                connection.execute(statement)
+            DatabaseManager._rebuild_fts(connection)
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
 
     @staticmethod
     def _rebuild_fts(connection: sqlite3.Connection) -> None:

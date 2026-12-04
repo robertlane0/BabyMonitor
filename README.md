@@ -11,7 +11,7 @@ Everything runs locally. No network requests are made by the application.
 ## Features
 
 - Silent, timer-driven capture using KDE Spectacle on X11 and Wayland.
-- Full desktop, current monitor, or active-window capture.
+- Full desktop, current monitor, active-window, or arbitrary bounding-box capture.
 - Local OCR with configurable language, confidence threshold, upscaling, and
   Tesseract page-segmentation mode.
 - Heuristic text detection that filters out OCR noise from wallpapers,
@@ -67,6 +67,19 @@ prefer to build wxPython yourself, install it into the environment with
 2. Press **Start**. The first capture runs immediately, then the timer repeats.
 3. Browse, search, and inspect results in the history pane.
 4. Optionally enable **Save screenshots to disk** and select a retention policy.
+
+### Capturing a bounding box
+
+Choose **Selected Region** as the target and click **Select Region…**. BabyMonitor
+briefly hides, captures the full desktop, and opens a selector. Drag a rectangle
+over the screenshot and press **Use This Area**. The timer then captures the full
+desktop and crops to that pixel rectangle before OCR and retention, so only the
+selected part is stored.
+
+Region coordinates refer to the full-desktop screenshot. If the monitor layout
+or resolution changes, the rectangle is clipped to the available image and a
+warning is shown. The selection is saved in `capture.region` in the config file.
+Existing databases are upgraded automatically to support the new capture mode.
 
 Menu shortcuts:
 
@@ -126,10 +139,11 @@ src/baby_monitor/
   config.py      XDG configuration loader/validator
   database.py    SQLite schema, FTS5, query helpers
   capture.py     Spectacle wrapper, temp cleanup, lock detection
+  region.py      Bounding-box geometry and image cropping
   ocr.py         Pillow preprocessing and Tesseract wrapper
   retention.py   Archive policy and disk-space guardrail
   worker.py      Background capture controller
-  ui/            wxPython presentation layer
+  ui/            wxPython presentation layer, including the region selector
 tests/
 ```
 

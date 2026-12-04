@@ -16,6 +16,7 @@ def test_defaults_are_created_on_first_use(tmp_path):
     assert path.exists()
     data = json.loads(path.read_text())
     assert data["capture"]["interval_seconds"] == 30
+    assert data["capture"]["region"] == {"x": 0, "y": 0, "width": 0, "height": 0}
     assert data["storage"]["save_screenshots"] is False
     assert data["ui"]["minimize_to_tray"] is True
     assert manager.get("capture.mode") == "FULLSCREEN"
@@ -37,6 +38,7 @@ def test_unknown_keys_are_removed_and_values_clamped(tmp_path):
                 "capture": {
                     "interval_seconds": 0,
                     "mode": "BOGUS",
+                    "region": {"x": -10, "y": 20, "width": 300, "height": -5},
                     "ignore_own_window": "false",
                     "unknown": True,
                 },
@@ -57,6 +59,7 @@ def test_unknown_keys_are_removed_and_values_clamped(tmp_path):
     manager = ConfigManager(path)
     assert manager.get("capture.interval_seconds") == 2
     assert manager.get("capture.mode") == "FULLSCREEN"
+    assert manager.get("capture.region") == {"x": 0, "y": 20, "width": 300, "height": 0}
     assert manager.get("capture.ignore_own_window") is False
     assert "unknown" not in manager.get("capture")
     assert manager.get("ocr.min_confidence") == 100
@@ -84,6 +87,25 @@ def test_paths_are_expanded(tmp_path, monkeypatch):
     manager = ConfigManager(tmp_path / "config.json")
     manager.set("storage.archive_directory", "~/screens")
     assert manager.archive_directory() == tmp_path / "screens"
+
+
+def test_region_mode_and_bbox_round_trip(tmp_path):
+    manager = ConfigManager(tmp_path / "config.json")
+    manager.update_section(
+        "capture",
+        {
+            "mode": "REGION",
+            "region": {"x": 120, "y": 80, "width": 640, "height": 480},
+        },
+    )
+    reloaded = ConfigManager(tmp_path / "config.json")
+    assert reloaded.get("capture.mode") == "REGION"
+    assert reloaded.get("capture.region") == {
+        "x": 120,
+        "y": 80,
+        "width": 640,
+        "height": 480,
+    }
 
 
 def test_validate_default_round_trip():

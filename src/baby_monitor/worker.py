@@ -22,6 +22,7 @@ from .config import (
 )
 from .database import CaptureRecord, DatabaseManager
 from .ocr import OcrResult, extract_text, perceptual_hash
+from .region import MIN_REGION_SIZE, crop_image_to_region, region_from_capture_config
 from .retention import ArchiveResult, RetentionManager, resolve_archive_path
 
 log = logging.getLogger(__name__)
@@ -322,9 +323,21 @@ class CaptureController:
                 log.debug("Screen-lock check failed", exc_info=True)
 
         mode = str(capture_config.get("mode", "FULLSCREEN"))
+        selected_region = region_from_capture_config(capture_config)
         captured_at = datetime.now(timezone.utc)
         started = time.perf_counter()
-        capture_result = self._capture_func(mode)
+        if mode == "REGION" and not selected_region.meets_minimum:
+            self._persist_error(
+                captured_at,
+                mode,
+                "CAPTURE_ERROR",
+                "No usable screen region is selected. Choose a region of at least "
+                f"{MIN_REGION_SIZE}×{MIN_REGION_SIZE} pixels.",
+                0,
+            )
+            return
+        spectacle_mode = "FULLSCREEN" if mode == "REGION" else mode
+        capture_result = self._capture_func(spectacle_mode)
 
         if not capture_result.success or capture_result.path is None:
             processing_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
@@ -353,6 +366,38 @@ class CaptureController:
                     processing_ms,
                 )
                 return
+
+            warnings: list[str] = []
+            if mode == "REGION":
+                try:
+                    image, applied_region = crop_image_to_region(image, selected_region)
+                except ValueError as exc:
+                    processing_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+                    self._persist_error(
+                        captured_at,
+                        mode,
+                        "CAPTURE_ERROR",
+                        str(exc),
+                        processing_ms,
+                    )
+                    return
+                if applied_region != selected_region:
+                    warnings.append(
+                        "The selected region was clipped to the current desktop size "
+                        f"({applied_region.width}×{applied_region.height})."
+                    )
+                try:
+                    image.save(temporary_path, format="PNG")
+                except Exception as exc:
+                    processing_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+                    self._persist_error(
+                        captured_at,
+                        mode,
+                        "CAPTURE_ERROR",
+                        f"Could not write cropped screenshot: {exc}",
+                        processing_ms,
+                    )
+                    return
 
             image_hash = perceptual_hash(image)
             skip_duplicates = bool(capture_config.get("skip_duplicate_frames", True))
@@ -383,7 +428,6 @@ class CaptureController:
                 )
 
             processing_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
-            warning = None
 
             archive_result = self._archive(
                 storage_config,
@@ -392,8 +436,10 @@ class CaptureController:
                 ocr_result.status,
             )
             if archive_result.error_message:
-                warning = archive_result.error_message
-                self._notify(self._on_warning, archive_result.error_message)
+                warnings.append(archive_result.error_message)
+            warning = " ".join(warnings) if warnings else None
+            if warning:
+                self._notify(self._on_warning, warning)
 
             record = CaptureRecord(
                 captured_at=captured_at.isoformat(timespec="seconds").replace("+00:00", "Z"),

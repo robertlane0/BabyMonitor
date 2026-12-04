@@ -17,12 +17,15 @@ import wx
 
 from .. import __version__
 from ..capture import (
+    CaptureResult,
+    capture_screenshot,
     dependency_install_hint,
     dependency_status,
     tesseract_languages,
 )
 from ..config import APP_NAME, ConfigManager
 from ..database import DatabaseManager
+from ..region import CaptureRegion, region_from_capture_config
 from ..retention import resolve_archive_path
 from ..worker import (
     STATE_CAPTURING,
@@ -36,6 +39,7 @@ from .control_panel import ControlPanel
 from .history_panel import HistoryPanel
 from .icons import make_status_icon
 from .preferences_dialog import PreferencesDialog
+from .region_selector import RegionSelectorDialog
 from .tray_icon import TrayIcon
 
 log = logging.getLogger(__name__)
@@ -94,6 +98,8 @@ class MainFrame(wx.Frame):
         self._own_window_active = threading.Event()
         self._missing_dependencies: list[str] = []
         self._dependencies_checked = False
+        self._region_selection_active = False
+        self._resume_after_region_selection = False
 
         self._build_menus()
         self._build_status_bar()
@@ -139,6 +145,7 @@ class MainFrame(wx.Frame):
         menu_bar = wx.MenuBar()
         self._ids = {
             "export": int(wx.NewIdRef()),
+            "select_region": int(wx.NewIdRef()),
             "open_db": int(wx.NewIdRef()),
             "minimize": int(wx.NewIdRef()),
             "start": int(wx.NewIdRef()),
@@ -195,6 +202,13 @@ class MainFrame(wx.Frame):
             self._ids["capture_now"],
             "Capture Now\tCtrl+Space",
             lambda _event: self.capture_now(),
+        )
+        capture_menu.AppendSeparator()
+        self._add_menu_item(
+            capture_menu,
+            self._ids["select_region"],
+            "Select Screen Region…",
+            self._on_select_region,
         )
         menu_bar.Append(capture_menu, "&Capture")
 
@@ -262,6 +276,7 @@ class MainFrame(wx.Frame):
             on_toggle=self._on_toggle_capture,
             on_capture_now=self.capture_now,
             on_settings_changed=self._on_control_settings_changed,
+            on_select_region=self._on_select_region,
         )
         self.history_panel = HistoryPanel(panel, self._db, self._config)
         sizer.Add(self.control_panel, 0, wx.EXPAND | wx.ALL, 8)
@@ -384,9 +399,30 @@ class MainFrame(wx.Frame):
         else:
             self.start_capture()
 
+    def _region_capture_ready(self) -> bool:
+        if str(self._config.get("capture.mode", "FULLSCREEN")) != "REGION":
+            return True
+        region = region_from_capture_config(self._config.get("capture"))
+        if region.meets_minimum:
+            return True
+        self._set_status_note("Select a screen region before capturing", 10)
+        if not self.IsShown():
+            self.Show()
+            self.Raise()
+        wx.MessageBox(
+            "Selected Region capture mode needs a bounding box.\n\n"
+            "Use Capture → Select Screen Region… and drag a rectangle first.",
+            "Select Screen Region",
+            wx.OK | wx.ICON_INFORMATION,
+            self,
+        )
+        return False
+
     def start_capture(self) -> None:
         if self._missing_dependencies:
             self._show_dependency_alert()
+            return
+        if not self._region_capture_ready():
             return
         if self._controller.state == STATE_PAUSED and self._controller.is_alive():
             self._controller.resume()
@@ -405,8 +441,151 @@ class MainFrame(wx.Frame):
         if self._missing_dependencies:
             self._show_dependency_alert()
             return
+        if not self._region_capture_ready():
+            return
         self._controller.trigger_now()
         self._set_status_note("Manual capture requested", 4)
+
+    def _on_select_region(self, _event: wx.CommandEvent | None = None) -> None:
+        if self._shutting_down or self._region_selection_active:
+            return
+        if self._missing_dependencies:
+            self._show_dependency_alert()
+            return
+        self._region_selection_active = True
+        self._resume_after_region_selection = (
+            self._controller.state in RUNNING_STATES
+            or (self._controller.is_alive() and not self._controller.is_paused)
+        )
+        if self._resume_after_region_selection:
+            self._controller.pause()
+            self._update_state_ui(STATE_PAUSED)
+        self._own_window_active.clear()
+        self._set_status_note("Preparing screen region selector…", 30)
+        self._update_status_fields()
+        self.Hide()
+        # Give the compositor time to unmap this window before Spectacle runs.
+        wx.CallLater(300, self._begin_region_capture)
+
+    def _begin_region_capture(self) -> None:
+        if self._shutting_down:
+            self._region_selection_active = False
+            return
+        controller = self._controller
+
+        def work() -> None:
+            deadline = time.monotonic() + 15.0
+            while (
+                controller.state == STATE_CAPTURING
+                and not self._shutting_down
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.1)
+            time.sleep(0.15)
+            if self._shutting_down:
+                return
+            try:
+                result = capture_screenshot("FULLSCREEN")
+            except Exception as exc:
+                log.exception("Region selector desktop capture failed")
+                result = CaptureResult(
+                    False,
+                    None,
+                    0,
+                    f"Could not capture the desktop: {exc}",
+                )
+            wx.CallAfter(self._on_region_capture_result, result)
+
+        threading.Thread(
+            target=work,
+            name="region-selector-capture",
+            daemon=True,
+        ).start()
+
+    def _on_region_capture_result(self, result: CaptureResult) -> None:
+        path = result.path
+        try:
+            if self._shutting_down:
+                return
+            if not result.success or path is None:
+                self._finish_region_selection()
+                self._set_status_note("Region capture failed", 12)
+                wx.MessageBox(
+                    "Could not capture the desktop for region selection:\n\n"
+                    + (result.error_message or "Unknown capture error."),
+                    "Select Screen Region",
+                    wx.OK | wx.ICON_ERROR,
+                    self,
+                )
+                return
+
+            # The screenshot is already captured; restore the main window so the
+            # selector has a visible, focusable parent on every window manager.
+            self.Show()
+            self.Iconize(False)
+            self.Raise()
+            dialog = None
+            selected: CaptureRegion | None = None
+            try:
+                dialog = RegionSelectorDialog(
+                    self,
+                    path,
+                    initial_region=region_from_capture_config(
+                        self._config.get("capture")
+                    ),
+                )
+                modal_result = dialog.ShowModal()
+                if modal_result == wx.ID_OK:
+                    selected = dialog.get_region()
+            finally:
+                if dialog is not None:
+                    dialog.Destroy()
+
+            if self._shutting_down:
+                return
+            if selected is not None:
+                self._config.update_section(
+                    "capture",
+                    {"mode": "REGION", "region": selected.to_dict()},
+                )
+                self.control_panel.update_from_config()
+                self._set_status_note(
+                    "Selected region saved: "
+                    f"{selected.width} × {selected.height} at "
+                    f"({selected.x}, {selected.y})",
+                    12,
+                )
+            else:
+                self._set_status_note("Region selection cancelled", 6)
+            self._finish_region_selection()
+        except Exception as exc:
+            log.exception("Region selection failed")
+            self._finish_region_selection()
+            wx.MessageBox(
+                f"Could not select a screen region:\n\n{exc}",
+                "Select Screen Region",
+                wx.OK | wx.ICON_ERROR,
+                self,
+            )
+        finally:
+            if path is not None:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    log.warning("Could not remove region-selector screenshot", exc_info=True)
+
+    def _finish_region_selection(self) -> None:
+        if self._shutting_down:
+            return
+        self._region_selection_active = False
+        self.Show()
+        self.Iconize(False)
+        self.Raise()
+        if self._resume_after_region_selection and self._controller.is_alive():
+            self._controller.resume()
+        self._resume_after_region_selection = False
+        self._update_state_ui(self._controller.state)
+        self._update_status_fields()
 
     def _on_control_settings_changed(self) -> None:
         if self._shutting_down:

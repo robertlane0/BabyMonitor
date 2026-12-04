@@ -13,6 +13,7 @@ from ..config import (
     SAVE_POLICY_LABELS,
     ConfigManager,
 )
+from ..region import CaptureRegion
 
 _MODE_VALUES = list(CAPTURE_MODE_LABELS)
 _POLICY_VALUES = list(SAVE_POLICY_LABELS)
@@ -29,12 +30,14 @@ class ControlPanel(wx.Panel):
         on_toggle: Callable[[], None],
         on_capture_now: Callable[[], None],
         on_settings_changed: Callable[[], None],
+        on_select_region: Callable[[], None],
     ) -> None:
         super().__init__(parent)
         self._config = config
         self._on_toggle = on_toggle
         self._on_capture_now = on_capture_now
         self._on_settings_changed = on_settings_changed
+        self._on_select_region = on_select_region
         self._loading = True
         self._capture_enabled = True
 
@@ -75,8 +78,28 @@ class ControlPanel(wx.Panel):
             wx.ALIGN_CENTER_VERTICAL,
         )
         self.mode_choice = wx.Choice(self, choices=list(CAPTURE_MODE_LABELS.values()))
-        self.mode_choice.SetToolTip("What Spectacle should capture.")
+        self.mode_choice.SetToolTip(
+            "What to capture. Selected Region uses a full-desktop screenshot "
+            "cropped to the bounding box below."
+        )
         capture_grid.Add(self.mode_choice, 1, wx.EXPAND)
+        capture_grid.Add(
+            wx.StaticText(self, label="Region"),
+            0,
+            wx.ALIGN_CENTER_VERTICAL,
+        )
+        region_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.region_label = wx.StaticText(self, label="Not selected")
+        self.region_label.SetToolTip(
+            "The pixel rectangle used by Selected Region capture mode."
+        )
+        self.select_region_button = wx.Button(self, label="Select Region…", size=(130, -1))
+        self.select_region_button.SetToolTip(
+            "Hide BabyMonitor, capture the desktop, and drag a bounding box."
+        )
+        region_row.Add(self.region_label, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        region_row.Add(self.select_region_button, 0)
+        capture_grid.Add(region_row, 1, wx.EXPAND)
 
         button_row = wx.BoxSizer(wx.HORIZONTAL)
         self.toggle_button = wx.ToggleButton(self, label="Start", size=(100, -1))
@@ -121,8 +144,8 @@ class ControlPanel(wx.Panel):
 
         retention_box.Add(grid, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
 
-        outer.Add(capture_box, 4, wx.EXPAND | wx.RIGHT, 8)
-        outer.Add(retention_box, 5, wx.EXPAND)
+        outer.Add(capture_box, 5, wx.EXPAND | wx.RIGHT, 8)
+        outer.Add(retention_box, 4, wx.EXPAND)
         self.SetSizer(outer)
 
         self.unit_choice.SetSelection(0)
@@ -132,6 +155,7 @@ class ControlPanel(wx.Panel):
         self.mode_choice.Bind(wx.EVT_CHOICE, self._on_mode_changed)
         self.toggle_button.Bind(wx.EVT_TOGGLEBUTTON, self._on_toggle_clicked)
         self.capture_now_button.Bind(wx.EVT_BUTTON, self._on_capture_now_clicked)
+        self.select_region_button.Bind(wx.EVT_BUTTON, self._on_select_region_clicked)
         self.save_checkbox.Bind(wx.EVT_CHECKBOX, self._on_retention_changed)
         self.policy_choice.Bind(wx.EVT_CHOICE, self._on_policy_changed)
         self.archive_picker.Bind(wx.EVT_DIRPICKER_CHANGED, self._on_archive_changed)
@@ -150,6 +174,10 @@ class ControlPanel(wx.Panel):
             if mode not in CAPTURE_MODE_LABELS:
                 mode = "FULLSCREEN"
             self.mode_choice.SetSelection(_MODE_VALUES.index(mode))
+            self._set_region_summary(
+                CaptureRegion.from_mapping(self._config.get("capture.region", {})),
+                active=mode == "REGION",
+            )
 
             if seconds >= 60 and seconds % 60 == 0:
                 self.unit_choice.SetSelection(1)
@@ -186,6 +214,7 @@ class ControlPanel(wx.Panel):
         self._capture_enabled = enabled
         self.toggle_button.Enable(enabled)
         self.capture_now_button.Enable(enabled)
+        self.select_region_button.Enable(enabled)
         if not enabled:
             self.toggle_button.SetToolTip("Resolve missing dependencies before capturing.")
 
@@ -234,6 +263,10 @@ class ControlPanel(wx.Panel):
         if index < 0:
             return
         self._config.set("capture.mode", _MODE_VALUES[index])
+        self._set_region_summary(
+            CaptureRegion.from_mapping(self._config.get("capture.region", {})),
+            active=_MODE_VALUES[index] == "REGION",
+        )
         self._notify_changed()
 
     def _on_toggle_clicked(self, _event: wx.CommandEvent) -> None:
@@ -241,6 +274,27 @@ class ControlPanel(wx.Panel):
 
     def _on_capture_now_clicked(self, _event: wx.CommandEvent) -> None:
         self._on_capture_now()
+
+    def _on_select_region_clicked(self, _event: wx.CommandEvent) -> None:
+        self._on_select_region()
+
+    def _set_region_summary(self, region: CaptureRegion, *, active: bool) -> None:
+        if region.is_usable:
+            text = (
+                f"{region.width} × {region.height} at "
+                f"({region.x}, {region.y})"
+            )
+        else:
+            text = "Not selected"
+        if active and not region.meets_minimum:
+            text += " — select a region"
+        self.region_label.SetLabel(text)
+        colour = wx.SystemSettings.GetColour(
+            wx.SYS_COLOUR_HIGHLIGHT
+            if active and not region.meets_minimum
+            else wx.SYS_COLOUR_WINDOWTEXT
+        )
+        self.region_label.SetForegroundColour(colour)
 
     def _on_retention_changed(self, _event: wx.CommandEvent) -> None:
         if self._loading:
