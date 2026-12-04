@@ -6,10 +6,11 @@ import copy
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from PIL import Image
 
@@ -21,7 +22,7 @@ from .config import (
 )
 from .database import CaptureRecord, DatabaseManager
 from .ocr import OcrResult, extract_text, perceptual_hash
-from .retention import ArchiveResult, RetentionManager
+from .retention import ArchiveResult, RetentionManager, resolve_archive_path
 
 log = logging.getLogger(__name__)
 
@@ -254,8 +255,6 @@ class CaptureController:
         try:
             while not self._stop_event.is_set():
                 config = self._config_getter()
-                interval = self._interval_from(config)
-
                 with self._lock:
                     paused = self._paused
                     manual = self._manual_pending
@@ -415,6 +414,22 @@ class CaptureController:
                 capture_id = self._database.insert_capture(record)
             except Exception as exc:
                 log.exception("Could not persist capture")
+                if archive_result.saved and archive_result.relative_path:
+                    try:
+                        archive_root = expand_path(
+                            storage_config.get(
+                                "archive_directory",
+                                str(Path.home() / ".local" / "share" / "BabyMonitor" / "captures"),
+                            )
+                        )
+                        resolve_archive_path(
+                            archive_root, archive_result.relative_path
+                        ).unlink(missing_ok=True)
+                    except OSError:
+                        log.warning(
+                            "Could not remove orphaned archived screenshot",
+                            exc_info=True,
+                        )
                 self._notify(self._on_error, f"Could not write capture to the database: {exc}")
                 return
 

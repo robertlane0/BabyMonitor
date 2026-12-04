@@ -6,8 +6,9 @@ import hashlib
 import logging
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any
 
 from PIL import Image, ImageOps
 
@@ -141,7 +142,10 @@ def extract_text(
 
     texts = data.get("text", []) if isinstance(data, dict) else []
     confidences = data.get("conf", []) if isinstance(data, dict) else []
-    tokens = [(text, confidence) for text, confidence in zip(texts, confidences)]
+    tokens = [
+        (text, confidence)
+        for text, confidence in zip(texts, confidences, strict=False)
+    ]
     return classify_ocr_tokens(
         tokens,
         min_confidence=min_confidence,

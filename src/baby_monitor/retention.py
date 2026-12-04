@@ -85,10 +85,11 @@ class RetentionManager:
         if not self.should_retain(ocr_status):
             return ArchiveResult(False, reason="not_saved")
 
-        if self.free_space() < self.disk_space_floor:
+        free_space = self.free_space()
+        if free_space < self.disk_space_floor:
             log.warning(
                 "Low disk space on archive partition (%d bytes free); discarding screenshot",
-                self.free_space(),
+                free_space,
             )
             return ArchiveResult(
                 False,

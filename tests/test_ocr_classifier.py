@@ -1,11 +1,15 @@
 from __future__ import annotations
 
-from PIL import Image, ImageDraw
+import shutil
+
+import pytest
+from PIL import Image, ImageDraw, ImageFont
 
 from baby_monitor.ocr import (
     NO_TEXT,
     TEXT_FOUND,
     classify_ocr_tokens,
+    extract_text,
     perceptual_hash,
     preprocess_image,
 )
@@ -100,3 +104,32 @@ def test_preprocess_converts_to_grayscale_and_upscales():
 
     unchanged = preprocess_image(source, upscale_factor=1.0)
     assert unchanged.size == (20, 10)
+
+
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="tesseract is not installed")
+def test_tesseract_integration_detects_real_text():
+    image = Image.new("RGB", (800, 170), "white")
+    draw = ImageDraw.Draw(image)
+    try:
+        font = ImageFont.load_default(size=48)
+    except TypeError:  # Pillow < 10.1
+        font = ImageFont.load_default()
+    draw.text((30, 18), "Hello BabyMonitor 12345", font=font, fill="black")
+    draw.text((30, 90), "Quick brown fox", font=font, fill="black")
+
+    result = extract_text(image, language="eng", psm_mode=3, min_confidence=40)
+    assert result.status == TEXT_FOUND
+    assert result.has_text is True
+    assert result.text is not None
+    assert "Hello" in result.text
+    assert "12345" in result.text
+    assert result.avg_confidence is not None and result.avg_confidence > 50
+
+
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="tesseract is not installed")
+def test_tesseract_missing_language_is_an_ocr_error():
+    image = Image.new("RGB", (200, 80), "white")
+    result = extract_text(image, language="definitely-not-a-language")
+    assert result.status == "OCR_ERROR"
+    assert result.has_text is False
+    assert result.error_message

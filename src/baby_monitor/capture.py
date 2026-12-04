@@ -108,6 +108,16 @@ def capture_screenshot(
         command = build_spectacle_command(mode, output_path)
     except ValueError as exc:
         return CaptureResult(False, None, elapsed_ms(), str(exc))
+    try:
+        output_path.unlink(missing_ok=True)
+    except OSError as exc:
+        return CaptureResult(
+            False,
+            None,
+            elapsed_ms(),
+            f"Could not prepare the screenshot destination: {exc}",
+            tuple(command),
+        )
 
     try:
         result = subprocess.run(
@@ -178,7 +188,8 @@ def is_screen_locked() -> bool:
             try:
                 proxy = session_bus.get_object(service, path)
                 interface = dbus.Interface(proxy, "org.freedesktop.ScreenSaver")
-                return bool(interface.GetActive())
+                if bool(interface.GetActive()):
+                    return True
             except dbus.DBusException:
                 continue
     except Exception as exc:
