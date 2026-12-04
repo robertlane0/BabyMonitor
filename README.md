@@ -115,6 +115,7 @@ work.
 
 ```bash
 uv run pytest
+uv run ruff check src tests
 ```
 
 Project layout:

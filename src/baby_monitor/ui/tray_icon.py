@@ -77,8 +77,11 @@ class TrayIcon(wx.adv.TaskBarIcon):
             capture_label = "Resume Capture"
         else:
             capture_label = "Start Capture"
-        menu.Append(self._id_toggle_capture, capture_label)
-        menu.Append(self._id_capture_now, "Capture Now")
+        toggle_item = menu.Append(self._id_toggle_capture, capture_label)
+        capture_now_item = menu.Append(self._id_capture_now, "Capture Now")
+        if state == "MISSING":
+            toggle_item.Enable(False)
+            capture_now_item.Enable(False)
         menu.AppendSeparator()
         menu.Append(self._id_quit, "Exit BabyMonitor")
         return menu

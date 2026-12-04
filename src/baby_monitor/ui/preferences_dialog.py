@@ -130,7 +130,7 @@ class PreferencesDialog(wx.Dialog):
 
         grid.Add(wx.StaticText(panel, label="Upscale factor"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.upscale_spin = wx.SpinCtrlDouble(
-            panel, min=1.0, max=4.0, initial=1.0, inc=0.25
+            panel, min=1.0, max=8.0, initial=1.0, inc=0.25
         )
         self.upscale_spin.SetDigits(2)
         self.upscale_spin.SetToolTip(

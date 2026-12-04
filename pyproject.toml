@@ -32,6 +32,7 @@ baby-monitor = "baby_monitor.main:main"
 [dependency-groups]
 dev = [
     "pytest>=8.0",
+    "ruff>=0.9",
 ]
 
 [build-system]

@@ -421,16 +421,17 @@ class MainFrame(wx.Frame):
 
     def _update_state_ui(self, state: str) -> None:
         running = state in RUNNING_STATES
+        missing = bool(self._missing_dependencies)
         self.control_panel.set_running(running)
-        self._start_menu_item.Enable(not running)
+        self._start_menu_item.Enable(not running and not missing)
         self._pause_menu_item.Enable(running)
-        self._capture_now_menu_item.Enable(not bool(self._missing_dependencies))
+        self._capture_now_menu_item.Enable(not missing)
         try:
-            self.SetIcon(make_status_icon("MISSING" if self._missing_dependencies else state))
+            self.SetIcon(make_status_icon("MISSING" if missing else state))
         except Exception:
             pass
         if self._tray is not None:
-            self._tray.set_state("MISSING" if self._missing_dependencies else state)
+            self._tray.set_state("MISSING" if missing else state)
         self._update_status_fields()
 
     def _handle_capture_result(self, outcome: CaptureOutcome) -> None:

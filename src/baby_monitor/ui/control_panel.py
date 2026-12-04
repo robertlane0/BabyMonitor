@@ -127,6 +127,7 @@ class ControlPanel(wx.Panel):
 
         self.unit_choice.SetSelection(0)
         self.interval_ctrl.Bind(wx.EVT_SPINCTRL, self._on_interval_changed)
+        self.interval_ctrl.Bind(wx.EVT_KILL_FOCUS, self._on_interval_changed)
         self.unit_choice.Bind(wx.EVT_CHOICE, self._on_unit_changed)
         self.mode_choice.Bind(wx.EVT_CHOICE, self._on_mode_changed)
         self.toggle_button.Bind(wx.EVT_TOGGLEBUTTON, self._on_toggle_clicked)
@@ -134,6 +135,9 @@ class ControlPanel(wx.Panel):
         self.save_checkbox.Bind(wx.EVT_CHECKBOX, self._on_retention_changed)
         self.policy_choice.Bind(wx.EVT_CHOICE, self._on_policy_changed)
         self.archive_picker.Bind(wx.EVT_DIRPICKER_CHANGED, self._on_archive_changed)
+        archive_text = self.archive_picker.GetTextCtrl()
+        if archive_text is not None:
+            archive_text.Bind(wx.EVT_KILL_FOCUS, self._on_archive_changed)
 
     # ------------------------------------------------------------------- state
     def update_from_config(self) -> None:
@@ -201,6 +205,8 @@ class ControlPanel(wx.Panel):
         units = 60 if self.unit_choice.GetSelection() == 1 else 1
         seconds = int(self.interval_ctrl.GetValue()) * units
         seconds = max(MIN_INTERVAL_SECONDS, min(MAX_INTERVAL_SECONDS, seconds))
+        if seconds == int(self._config.get("capture.interval_seconds", 30)):
+            return
         self._config.set("capture.interval_seconds", seconds)
         self._notify_changed()
 
@@ -256,7 +262,7 @@ class ControlPanel(wx.Panel):
         if self._loading:
             return
         path = self.archive_picker.GetPath().strip()
-        if not path:
+        if not path or path == str(self._config.get("storage.archive_directory", "")):
             return
         self._config.set("storage.archive_directory", path)
         self._notify_changed()
