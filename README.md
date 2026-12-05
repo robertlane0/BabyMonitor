@@ -52,10 +52,23 @@ shown below.
 ```bash
 git clone <repository-url> BabyMonitor
 cd BabyMonitor
-uv venv --system-site-packages
+uv venv --python /usr/bin/python3 --system-site-packages
 uv sync --inexact
 uv run baby-monitor
 ```
+
+The environment must be created from the distribution Python, not a
+uv-managed interpreter. wxPython is a compiled package built for the distro
+Python's ABI, so a uv-managed Python cannot import it even with
+`--system-site-packages` enabled. Verify the environment with:
+
+```bash
+.venv/bin/python -c "import wx; print(wx.version())"
+```
+
+If an existing environment was created with the wrong interpreter, recreate
+it with `uv venv --python /usr/bin/python3 --system-site-packages --clear`
+followed by `uv sync --inexact`.
 
 The `--system-site-packages` environment makes the distro `python-wxpython`
 package visible while uv manages the remaining Python dependencies. If you
